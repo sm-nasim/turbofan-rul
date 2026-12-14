@@ -7,6 +7,12 @@
 Remaining-useful-life (RUL) prediction for turbofan engines from multivariate sensor data
 (NASA C-MAPSS), with matched implementations in **PyTorch** and **TensorFlow/Keras**.
 
+![Engine health animation](reports/figures/engine_health.gif)
+
+*Left: turbofan gas path coloured by the measured drift of the station temperatures (T24, T30, T50) from
+the engine's healthy baseline, interpolated between stations. Right: live RUL prediction with its 95%
+uncertainty band against the true remaining life.*
+
 ## Problem
 
 Each engine starts healthy, develops a fault and runs until failure. From the sensor history up to
@@ -60,6 +66,10 @@ Test RMSE in cycles (PyTorch / TensorFlow), single seed:
 
 ![Results](reports/figures/rmse_comparison.png)
 
+![Fleet health](reports/figures/fleet_health.gif)
+
+*Predicted health (RUL / 125) of all 100 FD001 test engines, cycle by cycle.*
+
 - **LSTM** is the most accurate model on every subset, in both frameworks.
 - **Framework parity:** across 5 seeds, the FD001 LSTM scores 13.88 ± 0.51 (PyTorch) vs 13.69 ± 0.53
   (TensorFlow). Single-run gaps come from seeds and different default initialisers.
@@ -86,7 +96,8 @@ pip install -r requirements-dev.txt && pip install -e .
 python scripts/download_data.py                  # NASA C-MAPSS (~12 MB)
 python scripts/train.py --framework pytorch --model lstm --subset FD001   # one model
 python scripts/run_benchmark.py                  # 4 subsets x 3 models x 2 frameworks
-python scripts/uncertainty.py && python scripts/export_models.py && python scripts/make_figures.py
+python scripts/uncertainty.py && python scripts/export_models.py
+python scripts/make_figures.py && python scripts/make_animations.py
 pytest -q
 python app/app.py                                # demo at http://127.0.0.1:7860
 ```

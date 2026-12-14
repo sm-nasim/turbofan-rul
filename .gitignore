@@ -17,3 +17,5 @@ reports/*
 !reports/figures/
 reports/figures/*
 !reports/figures/rmse_comparison.png
+!reports/figures/engine_health.gif
+!reports/figures/fleet_health.gif
