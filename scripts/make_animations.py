@@ -6,7 +6,8 @@
    station temperatures (T24 LPC exit, T30 HPC exit, T50 LPT exit) from the engine's own healthy baseline,
    next to the live RUL prediction with its 95% band. Values between stations are interpolated along the
    axis; the combustor / HPT is not instrumented. The moving particles only illustrate the flow direction.
-2. fleet_health.gif: predicted health (RUL / 125) of every test engine, filled in cycle by cycle.
+2. fleet_health.gif: grid of the test engines, each showing its predicted RUL and maintenance status,
+   with the number of engines in each status over time.
 
 Needs the dataset and the seed-42 LSTM from run_benchmark.py.
 """
@@ -42,7 +43,8 @@ METAL, METAL_EDGE, HUB_FILL = "#c8ced6", "#3d444d", "#e6e9ed"
 BYPASS_FILL = "#e8f1fb"
 COLD = "#1f6feb"
 CYAN = "#0969da"
-STATUS = {"HEALTHY": "#1a7f37", "MONITOR": "#9a6700", "PLAN MAINTENANCE": "#cf222e"}
+STATUS = {"HEALTHY": "#2da44e", "MONITOR": "#e8b72e", "PLAN MAINTENANCE": "#cf222e"}
+STATUS_INK = {"HEALTHY": "white", "MONITOR": "#3b2e00", "PLAN MAINTENANCE": "white"}
 HEAT = plt.get_cmap("turbo")
 
 plt.rcParams.update({
@@ -281,6 +283,7 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
             state = "HEALTHY" if lo[j - 1] > 60 else "MONITOR" if lo[j - 1] > 25 else "PLAN MAINTENANCE"
             badge.set_text(state)
             badge.get_bbox_patch().set_facecolor(STATUS[state])
+            badge.set_color(STATUS_INK[state])
 
     anim = FuncAnimation(fig, update, frames=frames, blit=False)
     path = out / "engine_health.gif"
@@ -290,50 +293,83 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
 
 
 def fleet_health(cfg, out: Path, subset: str, frames: int, fps: int, dpi: int) -> None:
+    """10 x 10 grid of test engines, each tile showing its predicted RUL and maintenance status."""
     _, test_raw, rul_end = load_subset(ROOT / cfg["data"]["dir"], subset)
     test = add_test_rul(test_raw, rul_end, None)
     pred = RULPredictor(ROOT / "outputs" / "runs", subset, "lstm", "pytorch", config=ROOT / "configs" / "default.yaml")
-    units = test.groupby("unit")["cycle"].max().sort_values().index.to_numpy()
-    max_c = int(test.cycle.max())
-    H = np.full((len(units), max_c + 1), np.nan)
-    R = np.full((len(units), max_c + 1), np.nan)
+    units = np.sort(test.unit.unique())[:100]
+    max_c = int(test[test.unit.isin(units)].cycle.max())
+    R = np.full((len(units), max_c + 1), np.nan)  # predicted RUL per engine and cycle (NaN = no data)
     for r, u in enumerate(units):
         p = pred.predict(test[test.unit == u], mc_samples=1)
-        H[r, p["cycle"]] = np.clip(p["mean"] / cfg["data"]["max_rul"], 0, 1)
         R[r, p["cycle"]] = p["mean"]
+    first = int(np.nanargmax(np.isfinite(R).any(axis=0)))
 
-    cmap = plt.get_cmap("RdYlGn").copy()
-    cmap.set_bad("#f3f5f7")
-    fig = plt.figure(figsize=(11.5, 4.4))
-    ax = fig.add_axes([0.07, 0.14, 0.78, 0.66])
-    cax = fig.add_axes([0.87, 0.14, 0.015, 0.66])
-    show = np.full_like(H, np.nan)
-    im = ax.imshow(np.ma.masked_invalid(show), aspect="auto", cmap=cmap, vmin=0, vmax=1, origin="lower",
-                   interpolation="nearest", extent=[0, max_c, 0, len(units)])
-    cb = fig.colorbar(im, cax=cax)
-    cb.outline.set_edgecolor(GRID)
-    cb.ax.tick_params(labelsize=8, color=MUTED)
-    cb.set_label("predicted health  (RUL / 125)", color=MUTED)
-    for sp in ax.spines.values():
-        sp.set_color(GRID)
-    ax.set_xlabel("operating cycle")
-    ax.set_ylabel("test engines (sorted by length)")
-    fig.text(0.07, 0.92, f"Fleet health monitoring: all {len(units)} {subset} test engines", fontsize=14,
+    names = ["HEALTHY", "MONITOR", "PLAN MAINTENANCE"]
+    labels = ["Healthy  (RUL > 60)", "Monitor  (25–60)", "Plan maintenance  (< 25)", "Record ended"]
+    colors = [STATUS[n] for n in names] + ["#d0d7de"]
+
+    def status(v):
+        s = np.full(v.shape, 3)
+        ok = np.isfinite(v)
+        s[ok & (v > 60)] = 0
+        s[ok & (v <= 60) & (v >= 25)] = 1
+        s[ok & (v < 25)] = 2
+        return s
+
+    S = np.stack([status(R[:, c]) for c in range(max_c + 1)], axis=1)
+    counts = np.stack([(S == k).sum(axis=0) for k in range(4)])  # (4, cycles)
+
+    fig = plt.figure(figsize=(11.5, 5.0))
+    ax = fig.add_axes([0.015, 0.06, 0.42, 0.74])
+    ac = fig.add_axes([0.52, 0.22, 0.45, 0.54])
+    fig.text(0.015, 0.93, f"Fleet monitoring: {len(units)} {subset} test engines", fontsize=15,
              fontweight="medium")
-    sub = fig.text(0.07, 0.86, "", fontsize=9.5, color=MUTED)
-    ts = np.linspace(30, max_c, frames).astype(int)
+    fig.text(0.015, 0.875, "Each square is one engine and shows its predicted remaining life in cycles. "
+             "Grey means the engine's data record has ended.", fontsize=9.5, color=MUTED)
+
+    n = int(np.ceil(np.sqrt(len(units))))
+    tiles, texts = [], []
+    for r in range(len(units)):
+        i, j = divmod(r, n)
+        rect = plt.Rectangle((j + 0.05, n - 1 - i + 0.05), 0.9, 0.9, fc=colors[3], ec="none")
+        ax.add_patch(rect)
+        tiles.append(rect)
+        texts.append(ax.text(j + 0.5, n - 1 - i + 0.5, "", ha="center", va="center", fontsize=7.5))
+    ax.set_xlim(0, n)
+    ax.set_ylim(0, n)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    xs = np.arange(first, max_c + 1)
+    for sp in ["top", "right"]:
+        ac.spines[sp].set_visible(False)
+    ac.spines[["left", "bottom"]].set_color(GRID)
+    ac.grid(axis="y", color="#eaeef2", lw=0.7)
+    ac.set_xlim(first, max_c)
+    ac.set_ylim(0, len(units))
+    ac.set_xlabel("operating cycle")
+    ac.set_ylabel("number of engines")
+    title = ac.set_title("", loc="left", fontsize=10.5, color=TEXT)
+    handles = [plt.Rectangle((0, 0), 1, 1, fc=c) for c in colors]
+    ac.legend(handles, labels, frameon=False, fontsize=8, loc="upper left",
+              bbox_to_anchor=(0.0, -0.17), ncol=4, handlelength=1, columnspacing=0.9)
+    stack = [None]
+    ts = np.linspace(first, max_c, frames).astype(int)
 
     def update(k):
         t = ts[k]
-        show[:, : t + 1] = H[:, : t + 1]
-        im.set_data(np.ma.masked_invalid(show))
-        last = R[:, t]
-        running = np.isfinite(last)
-        crit = int(np.sum(last[running] < 25))
-        n_run = int(running.sum())
-        sub.set_text(f"cycle {t}   ·   {n_run} engine{'s' if n_run != 1 else ''} still running   ·   "
-                     f"{crit} predicted to fail within 25 cycles")
-        return (im,)
+        for r in range(len(units)):
+            s, v = S[r, t], R[r, t]
+            tiles[r].set_facecolor(colors[s])
+            texts[r].set_text("" if s == 3 else f"{v:.0f}")
+            texts[r].set_color("white" if s == 3 else STATUS_INK[names[s]])
+        if stack[0] is not None:
+            for c in stack[0]:
+                c.remove()
+        m = xs <= t
+        stack[0] = ac.stackplot(xs[m], counts[:, first:t + 1], colors=colors, lw=0)
+        title.set_text(f"Engines in each status over time   (cycle {t})")
 
     anim = FuncAnimation(fig, update, frames=frames, blit=False)
     path = out / "fleet_health.gif"

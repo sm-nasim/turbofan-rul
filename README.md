@@ -4,36 +4,64 @@
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Predictive maintenance for aircraft engines: deep-learning models read an engine's sensor history and
-estimate how many flights it has left before failure, together with a calibrated uncertainty band.
-Every model is implemented twice, in **PyTorch** and **TensorFlow/Keras**, and trained on the NASA C-MAPSS
-turbofan run-to-failure dataset.
+An AI system that watches a jet engine's sensors and predicts **how many flights (operating cycles) it has
+left before it needs maintenance**, and how confident it is in that prediction. Built in both **PyTorch** and
+**TensorFlow**, and tested on NASA's public engine-degradation dataset.
 
 ![Engine health animation](reports/figures/engine_health.gif)
 
-*Left: the engine's core gas path coloured by how far the measured temperatures at stations T24, T30 and
-T50 have drifted from their healthy level (values between stations are interpolated). Right: the live
-remaining-useful-life (RUL) estimate with its 95% band against the true value, plus a maintenance status.*
+*Left: the engine, coloured by how far its measured internal temperatures have drifted from their healthy
+level (blue = healthy, red = worn). Right: the model's live estimate of the remaining life (blue line, with
+a 95% confidence band) against the true value, plus the resulting maintenance status.*
 
-## About this project
+## In plain words
 
-Unexpected engine failures are costly and unsafe, while replacing parts too early wastes useful life.
-This project builds the full prognostics pipeline that sits between those two extremes:
+- **The problem:** airlines either fix engines on a fixed schedule, which wastes parts that are still good, or
+  wait for warning signs, which risks failures. Knowing the *remaining useful life* (RUL) of each engine lets
+  them plan maintenance at the right time.
+- **What this project does:** it reads the history of 14 engine sensors (temperatures, pressures, speeds),
+  learns how wear shows up in them, and predicts the remaining life of an engine it has never seen.
+- **Why it can be trusted:** every prediction comes with a confidence range that was checked to contain the
+  true value about 95% of the time, so a planner knows when to act and when to wait.
+- **Ready to use:** the trained models are exported to lightweight formats that run in a fraction of a
+  millisecond on an ordinary CPU, and a small web demo lets anyone try them.
 
-- **Data pipeline:** cleaning, normalising per flight regime, and windowing the raw sensor streams of hundreds of engines.
-- **Models:** 1D-CNN, LSTM and Transformer RUL predictors, built identically in both frameworks.
-- **Uncertainty:** each prediction comes with a calibrated confidence interval, so a maintenance planner knows how far to trust it.
-- **Deployment:** models exported to ONNX and TFLite for fast CPU or edge inference, plus a small interactive demo app.
-- **Engineering:** one shared config, tests and CI, and fully scripted reproduction from the raw data.
+## Key results
 
-## Problem
+| What was measured | Result |
+| --- | --- |
+| Average prediction error (best model, FD001) | about **13–14 flights** out of engine lives of 130–360 flights |
+| Confidence range covers the true value | **96–97%** of test engines (95% target) |
+| PyTorch vs TensorFlow versions | same accuracy (13.9 vs 13.7 average error over 5 runs) |
+| Speed of the deployed model | **0.05 ms** per engine on a CPU |
+
+## Monitoring a whole fleet
+
+![Fleet health](reports/figures/fleet_health.gif)
+
+*All 100 test engines at once. Each square is one engine with its predicted remaining life; colours show
+which engines are healthy, need monitoring, or need maintenance soon.*
+
+## Skills demonstrated
+
+| Area | Tools and techniques |
+| --- | --- |
+| Deep learning | LSTM, 1D-CNN and Transformer models in **PyTorch** and **TensorFlow/Keras** |
+| Data processing | time-series windowing, per-regime normalisation and clustering (pandas, scikit-learn) |
+| Reliability | uncertainty quantification (MC-dropout, deep ensembles), calibration |
+| Deployment | ONNX Runtime, TensorFlow Lite, SavedModel, Gradio web demo |
+| Software engineering | tests (pytest), continuous integration (GitHub Actions), one shared config, reproducible scripts |
+
+## Technical details
+
+### Problem
 
 Each engine starts healthy, develops a fault and runs until failure. From the sensor history up to
 the current cycle, predict how many operating cycles remain. Over-estimating the remaining life is
 the unsafe error, so the evaluation uses RMSE together with the asymmetric PHM08 score, which
 penalises late predictions more heavily than early ones.
 
-## Dataset
+### Dataset
 
 | Subset | Train / test engines | Operating conditions | Fault modes |
 | --- | --- | --- | --- |
@@ -45,7 +73,7 @@ penalises late predictions more heavily than early ones.
 Each record has 3 operating settings and 21 sensors per cycle. The data is downloaded by a script
 and is not stored in this repository.
 
-## Approach
+### Approach
 
 - **Target:** RUL capped at 125 cycles (piece-wise linear), since early-life degradation is not observable.
 - **Normalisation per operating condition:** flight regimes are identified by k-means on the operating
@@ -57,7 +85,7 @@ and is not stored in this repository.
 - **Uncertainty:** MC-dropout and deep ensembles, rescaled on validation engines so the intervals are calibrated.
 - **Deployment:** ONNX (PyTorch), and SavedModel and TFLite (TensorFlow), each checked numerically against the original model.
 
-## Results
+## Detailed results
 
 All numbers are for the best model, the **LSTM** (2 × LSTM(64), 56 k parameters), on the official test sets.
 
@@ -67,21 +95,6 @@ All numbers are for the best model, the **LSTM** (2 × LSTM(64), 56 k parameters
 | --- | --- | --- | --- | --- |
 | PyTorch | 13.9 | 14.3 | 13.4 | 14.3 |
 | TensorFlow | 13.3 | 14.1 | 15.4 | 15.6 |
-
-### Fleet-wide health tracking
-
-![Fleet health](reports/figures/fleet_health.gif)
-
-*Predicted health (RUL / 125) of all 100 FD001 test engines, cycle by cycle.*
-
-### Highlights
-
-| | Result |
-| --- | --- |
-| Framework parity (FD001, 5 seeds) | 13.88 ± 0.51 (PyTorch) vs 13.69 ± 0.53 (TensorFlow) |
-| Calibrated 95% uncertainty interval | 96–97% of test engines covered |
-| Exported models (ONNX, TFLite) | match the originals to < 1e-4 cycles |
-| CPU inference latency per engine | 0.05 ms (ONNX Runtime), 0.14 ms (TFLite) |
 
 ## Repository structure
 
