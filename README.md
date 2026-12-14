@@ -39,44 +39,36 @@ and is not stored in this repository.
   settings, and each sensor is z-scored within its regime. This is essential for FD002/FD004.
 - **Inputs:** 14 informative sensors in 30-cycle sliding windows. The 7 constant sensors are dropped.
 - **Validation:** split by engine, not by row, to avoid leakage between training and validation.
+- **Models:** 1D-CNN, LSTM and Transformer, each built with identical layer sizes in both frameworks.
 - **Training:** Adam, MSE loss, early stopping on validation loss. A single YAML config is shared by both frameworks.
 - **Uncertainty:** MC-dropout and deep ensembles, rescaled on validation engines so the intervals are calibrated.
 - **Deployment:** ONNX (PyTorch), and SavedModel and TFLite (TensorFlow), each checked numerically against the original model.
 
-## Models
-
-| Model | Architecture | Parameters |
-| --- | --- | --- |
-| 1D-CNN | 3 × Conv1D (32-64-64) → dense 64 | 148 k |
-| LSTM | 2 × LSTM(64) → dense 32 | 56 k |
-| Transformer | 2 pre-norm encoder blocks, 4 heads, d=64, learned positions | 72 k |
-
-Each architecture is implemented twice ([torch_models.py](src/rul/torch_models.py),
-[tf_models.py](src/rul/tf_models.py)) with identical layer sizes, and tests confirm the parameter counts match.
-
 ## Results
 
-Test RMSE in cycles (PyTorch / TensorFlow), single seed:
+All numbers are for the best model, the **LSTM** (2 × LSTM(64), 56 k parameters), on the official test sets.
 
-| Model | FD001 | FD002 | FD003 | FD004 |
+### Prediction error: test RMSE in cycles (lower is better)
+
+| Framework | FD001 | FD002 | FD003 | FD004 |
 | --- | --- | --- | --- | --- |
-| 1D-CNN | 15.1 / 15.9 | 15.6 / 16.2 | 14.2 / 15.6 | 16.8 / 18.5 |
-| **LSTM** | **13.9 / 13.3** | **14.3 / 14.1** | **13.4 / 15.4** | **14.3 / 15.6** |
-| Transformer | 19.4 / 18.9 | 15.1 / 18.7 | 18.1 / 20.5 | 15.8 / 17.9 |
+| PyTorch | 13.9 | 14.3 | 13.4 | 14.3 |
+| TensorFlow | 13.3 | 14.1 | 15.4 | 15.6 |
 
-![Results](reports/figures/rmse_comparison.png)
+### Fleet-wide health tracking
 
 ![Fleet health](reports/figures/fleet_health.gif)
 
 *Predicted health (RUL / 125) of all 100 FD001 test engines, cycle by cycle.*
 
-- **LSTM** is the most accurate model on every subset, in both frameworks.
-- **Framework parity:** across 5 seeds, the FD001 LSTM scores 13.88 ± 0.51 (PyTorch) vs 13.69 ± 0.53
-  (TensorFlow). Single-run gaps come from seeds and different default initialisers.
-- **Uncertainty:** raw MC-dropout/ensemble intervals cover only about 77% of test engines at a 95% target.
-  Calibration on validation engines raises this to 96-97%.
-- **Deployment:** the exported models match the originals to < 1e-4 cycles, with 0.05 ms (ONNX Runtime)
-  and 0.14 ms (TFLite) latency per engine on CPU.
+### Highlights
+
+| | Result |
+| --- | --- |
+| Framework parity (FD001, 5 seeds) | 13.88 ± 0.51 (PyTorch) vs 13.69 ± 0.53 (TensorFlow) |
+| Calibrated 95% uncertainty interval | 96–97% of test engines covered |
+| Exported models (ONNX, TFLite) | match the originals to < 1e-4 cycles |
+| CPU inference latency per engine | 0.05 ms (ONNX Runtime), 0.14 ms (TFLite) |
 
 ## Repository structure
 
