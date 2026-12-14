@@ -1,0 +1,37 @@
+# Shared hyper-parameters. Every run in both frameworks reads this same file,
+# so the PyTorch vs TensorFlow comparison uses identical settings.
+
+data:
+  dir: data/CMAPSS
+  window: 30          # cycles per input sequence
+  max_rul: 125        # piece-wise linear RUL target cap
+  val_fraction: 0.2   # fraction of *engines* (not rows) held out for validation
+  # 14 informative sensors; the other 7 are (near-)constant in C-MAPSS
+  sensors: [s2, s3, s4, s7, s8, s9, s11, s12, s13, s14, s15, s17, s20, s21]
+
+train:
+  epochs: 60
+  batch_size: 256
+  lr: 0.001
+  patience: 10        # early stopping on validation loss
+  dropout: 0.2
+  seed: 42
+
+models:
+  cnn:
+    channels: [32, 64, 64]
+    kernels: [5, 5, 3]
+    hidden: 64
+  lstm:
+    hidden: 64
+    head: 32
+  transformer:
+    d_model: 64
+    heads: 4
+    layers: 2
+    ff_dim: 128
+    head: 32
+
+uncertainty:
+  mc_samples: 50      # stochastic forward passes for MC-dropout
+  ensemble_size: 5    # independently seeded models for deep ensembles

@@ -1,0 +1,12 @@
+# Core (versions tested on Python 3.12, macOS arm64 and Ubuntu)
+numpy>=2.0
+pandas>=2.2
+scikit-learn>=1.5
+pyyaml>=6.0
+matplotlib>=3.9
+torch>=2.5
+tensorflow>=2.18
+# Deployment
+onnx>=1.17
+onnxruntime>=1.20
+gradio>=5.0
