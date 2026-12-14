@@ -1,14 +1,12 @@
-"""Animated README figures (GIF), built only from measured C-MAPSS data and model predictions.
+"""Animated README figures (GIF), built from measured C-MAPSS data and model predictions.
 
-    python scripts/make_animations.py
+    python scripts/make_animations.py [--only engine|fleet] [--frames 60] [--fps 10]
 
-1. engine_health.gif
-   (a) Meridional section of a two-spool high-bypass turbofan (upper half, schematic geometry). The core
-       flow path is coloured by the measured temperature rise above the engine's healthy baseline,
-       dT [degR], at stations 24 (LPC exit), 30 (HPC exit) and 50 (LPT exit), linearly interpolated
-       between stations. The combustor / HPT is not instrumented in C-MAPSS and is hatched.
-   (b) Station temperature rise vs. cycle.  (c) Predicted RUL with 95% band vs. true RUL.
-2. fleet_health.gif: predicted health index (RUL / 125) of every FD001 test engine vs. cycle.
+1. engine_health.gif: turbofan cross-section whose core gas path is coloured by the drift of the measured
+   station temperatures (T24 LPC exit, T30 HPC exit, T50 LPT exit) from the engine's own healthy baseline,
+   next to the live RUL prediction with its 95% band. Values between stations are interpolated along the
+   axis; the combustor / HPT is not instrumented. The moving particles only illustrate the flow direction.
+2. fleet_health.gif: predicted health (RUL / 125) of every test engine, filled in cycle by cycle.
 
 Needs the dataset and the seed-42 LSTM from run_benchmark.py.
 """
@@ -25,7 +23,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.animation import FuncAnimation, PillowWriter  # noqa: E402
-from matplotlib.colors import BoundaryNorm  # noqa: E402
+from matplotlib.collections import LineCollection  # noqa: E402
+from matplotlib.colors import LinearSegmentedColormap, Normalize  # noqa: E402
+from matplotlib.patches import PathPatch, Polygon  # noqa: E402
+from matplotlib.path import Path as MPath  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -34,94 +35,125 @@ from rul.data import add_test_rul, load_subset  # noqa: E402
 from rul.inference import RULPredictor  # noqa: E402
 from rul.runner import load_config  # noqa: E402
 
-# Journal-style formatting
+# ---- theme -------------------------------------------------------------------------------------------
+BG, PANEL = "#0b1020", "#111831"
+TEXT, MUTED, GRID = "#e6e9ef", "#8b93a7", "#1d2644"
+METAL, METAL_EDGE, HUB_FILL = "#2c3550", "#7d88a6", "#1a2138"
+COLD = "#5fb3ff"
+CYAN = "#4cc9f0"
+STATUS = {"HEALTHY": "#3fb950", "MONITOR": "#d29922", "PLAN MAINTENANCE": "#f85149"}
+HEAT = LinearSegmentedColormap.from_list(
+    "heat", ["#1b2a6b", "#3b2f8f", "#7a2f8e", "#c2366b", "#f17c3a", "#fde24f"])
+
 plt.rcParams.update({
-    "font.family": "serif", "font.serif": ["STIXGeneral", "Times New Roman", "DejaVu Serif"],
-    "mathtext.fontset": "stix", "font.size": 9, "axes.titlesize": 9.5, "axes.labelsize": 9,
-    "axes.linewidth": 0.8, "xtick.direction": "in", "ytick.direction": "in", "xtick.top": True,
-    "ytick.right": True, "xtick.major.size": 3.5, "ytick.major.size": 3.5, "legend.fontsize": 8,
-    "legend.frameon": True, "legend.edgecolor": "0.3", "legend.fancybox": False,
+    "font.family": "DejaVu Sans", "font.size": 9, "text.color": TEXT, "axes.labelcolor": TEXT,
+    "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID, "figure.facecolor": BG,
+    "savefig.facecolor": BG, "axes.facecolor": BG,
 })
-INK = "#1a1a1a"
-C_PT = "#1f4e9c"  # prediction colour
-C_ST = {"24": "#1f4e9c", "30": "#d1495b", "50": "#2a9d8f"}
 
-# ---------------------------------------------------------------------------- #
-# Schematic two-spool turbofan geometry (metres, upper half; r = 0 is the axis)
-# ---------------------------------------------------------------------------- #
-XS = {"2": 0.44, "24": 1.12, "30": 1.90, "50": 3.02}  # station axial positions
-HOT = (1.93, 2.55)  # combustor + HPT (+ LPT inlet): not instrumented
-SENSOR = {"24": "s2", "30": "s3", "50": "s4"}  # T24, T30, T50 [degR]
+# ---- engine geometry (schematic, axial position x in [0, 9.6], symmetric about r = 0) -----------------
+XC = [0.0, 0.2, 0.7, 1.2, 1.6, 3.0, 5.0, 5.3, 7.3, 7.6, 9.6]
+HUB = [0.0, 0.0, 0.38, 0.55, 0.55, 0.75, 0.75, 0.6, 0.6, 0.7, 0.55]
+TIP = [1.5, 1.5, 1.52, 1.54, 1.55, 1.25, 0.95, 1.15, 1.15, 1.0, 1.35]
+SPLIT, NOZZLE, NAC_END = 1.6, 9.6, 5.6
+COWL = 0.12  # core casing thickness
 
-_hub_pts = ([0.0, 0.08, 0.25, 0.40, 0.65, 1.10, 1.90, 1.95, 2.50, 3.05, 3.20],
-            [0.00, 0.12, 0.23, 0.27, 0.30, 0.34, 0.40, 0.36, 0.35, 0.30, 0.22])
-_case_pts = ([0.65, 0.80, 1.10, 1.15, 1.90, 1.95, 2.25, 2.50, 3.05, 3.20],
-             [0.56, 0.55, 0.50, 0.48, 0.44, 0.50, 0.52, 0.50, 0.62, 0.58])
-_nac_in = ([0.00, 0.30, 0.45, 1.60], [1.06, 1.08, 1.07, 0.98])
-_nac_out = ([0.00, 0.20, 0.80, 1.60], [1.06, 1.17, 1.18, 1.02])
+# instrumented stations: (label, axial position, sensor column or None for constant T2)
+STATIONS = [("T2", SPLIT, None), ("T24", 2.9, "s2"), ("T30", 5.1, "s3"), ("T50", 9.4, "s4")]
+ROWS = [1.95, 2.25, 2.55] + list(np.linspace(3.15, 4.9, 9)) + [7.45, 7.62] + list(np.linspace(7.9, 9.3, 5))
 
 
 def hub(x):
-    return np.interp(x, *_hub_pts)
+    return np.interp(x, XC, HUB)
 
 
-def casing(x):
-    # upstream of the splitter the "casing" of the colored region is the fan duct (nacelle inner wall)
-    return np.where(x < 0.65, np.interp(x, *_nac_in), np.interp(x, *_case_pts))
+def tip(x):
+    return np.interp(x, XC, TIP)
 
 
-def blade_rows():
-    """Axial positions of blade rows (fan, 3 LPC, 9 HPC, 2 HPT, 5 LPT stages)."""
-    return {"fan": [0.45], "lpc": list(np.linspace(0.78, 1.05, 3)), "hpc": list(np.linspace(1.22, 1.84, 9)),
-            "hpt": [2.30, 2.44], "lpt": list(np.linspace(2.62, 2.95, 5))}
+def nac_in(x):
+    return np.interp(x, [0, 1.0, 1.6, NAC_END], [2.35, 2.45, 2.45, 2.05])
 
 
-def draw_engine(ax):
-    x = np.linspace(0, 3.2, 600)
-    # nacelle and spinner
-    xn = np.linspace(0, 1.6, 200)
-    ax.fill_between(xn, np.interp(xn, *_nac_in), np.interp(xn, *_nac_out), color="0.72", lw=0, zorder=3)
-    xs = np.linspace(0, 0.65, 100)
-    ax.fill_between(xs, 0, hub(xs), color="0.55", lw=0, zorder=3)
-    # core casing (splitter -> nozzle) as a thick wall
-    xc = np.linspace(0.65, 3.2, 300)
-    ax.fill_between(xc, np.interp(xc, *_case_pts), np.interp(xc, *_case_pts) + 0.03, color="0.45", lw=0, zorder=3)
-    ax.fill_between(x[x > 0.4], 0, hub(x[x > 0.4]), color="0.82", lw=0, zorder=2)  # shafts / hub
-    ax.plot(x, hub(x), color=INK, lw=0.7, zorder=4)
-    ax.plot(xc, np.interp(xc, *_case_pts), color=INK, lw=0.7, zorder=4)
-    # bypass duct (not instrumented)
-    xb = np.linspace(0.65, 1.6, 200)
-    ax.fill_between(xb, np.interp(xb, *_case_pts) + 0.03, np.interp(xb, *_nac_in), color="#e8edf3", lw=0, zorder=1)
-    ax.text(1.12, 0.80, "bypass duct", ha="center", va="center", fontsize=7.5, style="italic", color="0.35")
-    # blade rows
-    for name, xs_ in blade_rows().items():
-        for xb_ in xs_:
-            r0, r1 = hub(xb_), (np.interp(xb_, *_nac_in) if name == "fan" else casing(xb_))
-            ax.plot([xb_, xb_], [r0, r1], color=INK, lw=1.4 if name == "fan" else 0.6, zorder=5)
-    # hot section hatch
-    xh = np.linspace(*HOT, 50)
-    ax.fill_between(xh, hub(xh), casing(xh), facecolor="0.92", edgecolor="0.45", hatch="////", lw=0, zorder=4)
-    ax.text(np.mean(HOT), 0.62, "combustor / HPT\n(not instrumented)", ha="center", va="bottom", fontsize=7,
-            color="0.3")
-    # meridional streamlines through the core (schematic)
-    for f in (0.25, 0.5, 0.75):
-        xx = np.linspace(0.3, 3.15, 300)
-        rr = hub(xx) + f * (casing(xx) - hub(xx))
-        ok = (xx < HOT[0]) | (xx > HOT[1])
-        ax.plot(np.where(ok, xx, np.nan), np.where(ok, rr, np.nan), color="white", lw=0.5, alpha=0.7, zorder=4)
-    # stations
-    for st, xp in XS.items():
-        ax.plot([xp, xp], [0.02, 1.25], color=INK, lw=0.5, ls=(0, (4, 2)), zorder=6)
-        ax.text(xp, 1.27, st, ha="center", va="bottom", fontsize=8, fontweight="bold")
-    ax.text(-0.02, 1.27, "Station", ha="right", va="bottom", fontsize=8)
-    ax.plot([0, 3.25], [0, 0], color=INK, lw=0.6, ls=(0, (8, 3, 2, 3)))  # axis of symmetry
-    ax.annotate("", xy=(0.28, 0.55), xytext=(0.02, 0.55), arrowprops=dict(arrowstyle="-|>", color=INK, lw=0.8))
-    ax.text(0.02, 0.60, "flow", fontsize=7.5)
-    ax.set_xlim(-0.05, 3.25)
-    ax.set_ylim(-0.03, 1.40)
-    ax.set_aspect("equal")
-    ax.set_xlabel("axial position $x$ [m] (schematic)")
-    ax.set_ylabel("radius $r$ [m]")
+def nac_out(x):
+    return np.interp(x, [0, 0.6, 3.0, NAC_END], [2.55, 2.85, 2.85, 2.15])
+
+
+def band_path(x, lo, hi) -> MPath:
+    """Compound path of the band lo < |r| < hi in both half-planes."""
+    verts, codes = [], []
+    for s in (1, -1):
+        pts = np.r_[np.c_[x, s * lo], np.c_[x[::-1], s * hi[::-1]], [[x[0], s * lo[0]]]]
+        verts.append(pts)
+        codes.append([MPath.MOVETO] + [MPath.LINETO] * (len(pts) - 2) + [MPath.CLOSEPOLY])
+    return MPath(np.concatenate(verts), np.concatenate(codes))
+
+
+def draw_engine(ax) -> MPath:
+    xc = np.linspace(SPLIT, NOZZLE, 300)
+    xi = np.linspace(0, SPLIT, 60)
+    xn = np.linspace(0, NAC_END, 200)
+    xb = np.linspace(SPLIT, NAC_END, 200)
+    xa = np.r_[xi, xc[1:]]
+    core = band_path(xa, hub(xa), tip(xa))
+    xab = np.r_[xi, xb[1:]]
+    bypass = band_path(xab, np.r_[tip(xi), tip(xb[1:]) + COWL], nac_in(xab))
+    ax.add_patch(PathPatch(bypass, facecolor="#10213f", edgecolor="none", zorder=1))
+    for s in (1, -1):
+        # nacelle and core casing
+        ax.add_patch(Polygon(np.r_[np.c_[xn, s * nac_in(xn)], np.c_[xn[::-1], s * nac_out(xn[::-1])]],
+                             closed=True, facecolor=METAL, edgecolor=METAL_EDGE, lw=0.8, zorder=4))
+        ax.add_patch(Polygon(np.r_[np.c_[xc, s * tip(xc)], np.c_[xc[::-1], s * (tip(xc[::-1]) + COWL)]],
+                             closed=True, facecolor=METAL, edgecolor=METAL_EDGE, lw=0.8, zorder=4))
+        # hub / spinner and tail cone
+        xh = np.r_[xa, [10.3]]
+        rh = np.r_[hub(xa), 0.0]
+        ax.fill_between(xh, 0, s * rh, color=HUB_FILL, lw=0, zorder=4)
+        ax.plot(xh, s * rh, color=METAL_EDGE, lw=0.8, zorder=4)
+        # fan blade
+        r0, r1 = 0.55, nac_in(1.25) - 0.03
+        ax.add_patch(Polygon([[1.15, s * r0], [1.38, s * r0], [1.32, s * r1], [1.2, s * r1]],
+                             closed=True, facecolor="#aab4cc", edgecolor="none", alpha=0.85, zorder=4))
+        # compressor / turbine blade rows
+        for xr in ROWS:
+            ax.plot([xr, xr], [s * hub(xr), s * tip(xr)], color="white", lw=0.7, alpha=0.28, zorder=3)
+    # combustor / HPT, not instrumented
+    xcb = np.linspace(5.3, 7.3, 50)
+    ax.add_patch(PathPatch(band_path(xcb, hub(xcb), tip(xcb)), facecolor="none", edgecolor="white",
+                           hatch="////", lw=0, alpha=0.22, zorder=3))
+    ax.text(6.3, 0, "combustor / HPT\nnot instrumented", ha="center", va="center", fontsize=7, color=MUTED,
+            zorder=5)
+    return core
+
+
+def stream_y(x, frac, side, lower, upper):
+    return side * (lower(x) + frac * (upper(x) - lower(x)))
+
+
+def core_lower(x):
+    return np.where(x <= NOZZLE, hub(x), 0.55 * np.exp(-(x - NOZZLE) * 2))
+
+
+def core_upper(x):
+    return np.where(x <= NOZZLE, tip(x), 1.35 + 0.35 * (x - NOZZLE))
+
+
+def byp_lower(x):
+    return np.where(x < SPLIT, tip(x), tip(x) + COWL)
+
+
+def byp_upper(x):
+    return np.where(x <= NAC_END, nac_in(x), 2.05 + 0.1 * (x - NAC_END))
+
+
+def core_speed(x):
+    """Illustrative axial speed, faster where the annulus is narrower."""
+    return np.clip(0.11 / np.sqrt(np.maximum(core_upper(x) - core_lower(x), 0.05)), 0.07, 0.28)
+
+
+def trails(x, f, s, lower, upper, length):
+    pts = [np.c_[x - length * k / 3, stream_y(x - length * k / 3, f, s, lower, upper)] for k in range(4)]
+    return np.stack(pts, axis=1)
 
 
 def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int, dpi: int) -> None:
@@ -131,89 +163,128 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
     pred = RULPredictor(ROOT / "outputs" / "runs", subset, "lstm", "pytorch",
                         config=ROOT / "configs" / "default.yaml").predict(eng, mc_samples=30)
     cyc_p, mu, lo, hi = pred["cycle"], pred["mean"], pred["lower"], pred["upper"]
+
+    # drift of each station temperature from the first 30 cycles, in early-life std units, 10-cycle average
+    xs_st = np.array([p for _, p, _ in STATIONS])
+    drift = []
+    for _, _, s in STATIONS:
+        if s is None:
+            drift.append(np.zeros(len(eng)))
+            continue
+        v = eng[s].rolling(10, min_periods=1).mean().to_numpy()
+        base, sd = eng[s].iloc[:30].mean(), eng[s].iloc[:30].std()
+        drift.append((v - base) / sd if sd > 1e-9 else np.zeros_like(v))
+    drift = np.array(drift)  # (stations, cycles)
+    norm = Normalize(-1, 6)
+
+    fig = plt.figure(figsize=(11.5, 4.8))
+    ax = fig.add_axes([0.005, 0.13, 0.6, 0.69])
+    ar = fig.add_axes([0.665, 0.15, 0.315, 0.56])
+
+    core = draw_engine(ax)
+    xg = np.linspace(0, NOZZLE, 400)
+    img = ax.imshow(np.zeros((2, xg.size)), cmap=HEAT, norm=norm, extent=[0, NOZZLE, -1.7, 1.7], aspect="auto",
+                    interpolation="bilinear", zorder=2)
+    img.set_clip_path(PathPatch(core, transform=ax.transData))
+    # exhaust plume coloured by T50 drift, fading downstream
+    xp = np.linspace(NOZZLE, 11.2, 120)
+    fade = 0.75 * np.exp(-(xp - NOZZLE) / 0.7)
+    plume = ax.imshow(np.zeros((2, xp.size, 4)), extent=[NOZZLE, 11.2, -2, 2], aspect="auto",
+                      interpolation="bilinear", zorder=2)
+    plume.set_clip_path(PathPatch(band_path(xp, np.zeros_like(xp), 1.35 + 0.35 * (xp - NOZZLE)),
+                                  transform=ax.transData))
+
+    for name, px, _ in STATIONS:
+        top = nac_out(px) if px < NAC_END else tip(px) + COWL
+        ax.plot([px, px], [top + 0.08, top + 0.28], color=TEXT, lw=0.8, zorder=6)
+        ax.text(px, top + 0.33, name, ha="center", va="bottom", fontsize=8.5, color=TEXT, fontweight="bold")
+    ax.annotate("", xy=(0.95, 0), xytext=(-0.35, 0), arrowprops=dict(arrowstyle="-|>", color=COLD, lw=1.2),
+                zorder=6)
+    ax.set_xlim(-0.4, 11.2)
+    ax.set_ylim(-3.0, 3.35)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    # flow particles with trails (illustrative only)
+    rng = np.random.default_rng(1)
+    nc, nb = 140, 70
+    cx, cf, cs = rng.uniform(0, 10.8, nc), rng.uniform(0.1, 0.9, nc), rng.choice([-1, 1], nc)
+    bx, bf, bs = rng.uniform(0, 6.6, nb), rng.uniform(0.15, 0.85, nb), rng.choice([-1, 1], nb)
+    core_lines = LineCollection([], colors="white", linewidths=1.1, alpha=0.7, zorder=3, capstyle="round")
+    byp_lines = LineCollection([], colors=COLD, linewidths=1.1, alpha=0.75, zorder=3, capstyle="round")
+    ax.add_collection(core_lines)
+    ax.add_collection(byp_lines)
+
+    cax = fig.add_axes([0.13, 0.085, 0.34, 0.025])
+    cb = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=HEAT), cax=cax, orientation="horizontal",
+                      extend="max")
+    cb.outline.set_edgecolor(GRID)
+    cb.ax.tick_params(labelsize=8, color=MUTED, length=2)
+    cb.set_label("core temperature drift from healthy baseline  [σ of early-life readings]", fontsize=8,
+                 color=MUTED)
+
+    fig.text(0.015, 0.935, "Turbofan engine prognostics", fontsize=15, fontweight="bold", color=TEXT)
+    sub = fig.text(0.015, 0.88, "", fontsize=9.5, color=MUTED)
+
+    # RUL panel
+    ar.set_facecolor(PANEL)
+    for sp in ar.spines.values():
+        sp.set_color(GRID)
+    ar.grid(color=GRID, lw=0.8)
+    ar.plot(eng.cycle, eng.rul, color=TEXT, lw=1.2, ls=(0, (4, 3)), alpha=0.7, label="true RUL")
+    band = [ar.fill_between([], [], [], color=CYAN, alpha=0.22, lw=0)]
+    (glow,) = ar.plot([], [], color=CYAN, lw=6, alpha=0.15, solid_capstyle="round")
+    (line,) = ar.plot([], [], color=CYAN, lw=2, label="LSTM prediction (95% band)")
+    (now_halo,) = ar.plot([], [], "o", color=CYAN, ms=14, alpha=0.25)
+    (now,) = ar.plot([], [], "o", color=CYAN, ms=6, markeredgecolor="white", markeredgewidth=1)
+    ar.set_xlim(eng.cycle.iloc[0], eng.cycle.iloc[-1] + 5)
+    ar.set_ylim(0, 165)
+    ar.set_xlabel("operating cycle")
+    ar.set_ylabel("remaining useful life [cycles]")
+    leg = ar.legend(frameon=False, loc="lower left", fontsize=8)
+    for t in leg.get_texts():
+        t.set_color(MUTED)
+    big = fig.text(0.665, 0.83, "", fontsize=19, fontweight="bold", color=CYAN)
+    small = fig.text(0.665, 0.77, "", fontsize=8.5, color=MUTED)
+    badge = fig.text(0.98, 0.845, "", fontsize=8.5, fontweight="bold", color=BG, ha="right",
+                     bbox=dict(boxstyle="round,pad=0.35", fc=STATUS["HEALTHY"], ec="none"))
+
+    ts = np.linspace(cyc_p[0], eng.cycle.iloc[-1], frames).astype(int)
     cycles = eng.cycle.to_numpy()
-
-    # Temperature rise above the engine's own first 30 cycles, 10-cycle moving average [degR]
-    dT = {st: (eng[s].rolling(10, min_periods=1).mean() - eng[s].iloc[:30].mean()).to_numpy()
-          for st, s in SENSOR.items()}
-    vmax = np.ceil(max(np.max(v) for v in dT.values()) / 2) * 2
-    levels = np.linspace(-vmax / 4, vmax, 21)
-    cmap = plt.get_cmap("inferno").copy()
-
-    x = np.linspace(0.30, 3.12, 360)
-    r = np.linspace(0, 1.1, 160)
-    Xg, Rg = np.meshgrid(x, r)
-    core = (Rg >= hub(Xg)) & (Rg <= casing(Xg)) & ((Xg < HOT[0]) | (Xg > HOT[1]))
-    core &= ~((Xg < 0.65) & (Rg > 0.55))  # upstream of the splitter only the core stream tube
-
-    def field(i):
-        v24, v30, v50 = dT["24"][i], dT["30"][i], dT["50"][i]
-        f = np.interp(Xg, [XS["2"], XS["24"], XS["30"]], [0.0, v24, v30])  # T2 is constant in C-MAPSS
-        f = np.where(Xg > HOT[1], v50, f)  # LPT / nozzle: T50
-        return np.where(core, f, np.nan)
-
-    fig = plt.figure(figsize=(9.6, 6.2))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.25, 1], hspace=0.38, wspace=0.26, left=0.07, right=0.87,
-                          top=0.93, bottom=0.08)
-    ax = fig.add_subplot(gs[0, :])
-    axT, axR = fig.add_subplot(gs[1, 0]), fig.add_subplot(gs[1, 1])
-    draw_engine(ax)
-    norm = BoundaryNorm(levels, cmap.N, extend="both")
-    state = {"cf": ax.contourf(Xg, Rg, field(0), levels=levels, cmap=cmap, norm=norm, extend="both", zorder=2.5),
-             "cl": ax.contour(Xg, Rg, field(0), levels=levels[::2], colors="k", linewidths=0.3, zorder=2.6)}
-    cax = fig.add_axes([0.885, 0.57, 0.013, 0.32])
-    cb = fig.colorbar(state["cf"], cax=cax)
-    cb.set_label(r"$\Delta T$ above healthy baseline [$^\circ$R]")
-    cb.ax.tick_params(direction="in")
-    title = ax.set_title("", loc="left")
-
-    for st in SENSOR:
-        axT.plot(cycles, dT[st], color=C_ST[st], lw=0.6, alpha=0.25)
-    tr_lines = {st: axT.plot([], [], color=C_ST[st], lw=1.4, label=f"$T_{{{st}}}$")[0] for st in SENSOR}
-    axT.set_xlim(cycles[0], cycles[-1])
-    axT.set_ylim(min(-1, min(np.min(v) for v in dT.values())), vmax * 1.08)
-    axT.set_xlabel("cycle")
-    axT.set_ylabel(r"$\Delta T$ [$^\circ$R]")
-    axT.set_title("(b) Measured station temperature rise", loc="left")
-    axT.legend(loc="upper left", ncol=3)
-
-    axR.plot(cycles, eng.rul, color=INK, lw=1.0, ls="--", label="true RUL")
-    state["band"] = axR.fill_between([], [], [], color=C_PT, alpha=0.18, lw=0)
-    (line,) = axR.plot([], [], color=C_PT, lw=1.4, label="LSTM prediction")
-    axR.fill_between([], [], [], color=C_PT, alpha=0.18, lw=0, label="95% interval")
-    (now,) = axR.plot([], [], "o", color=C_PT, ms=4)
-    axR.set_xlim(cycles[0], cycles[-1] + 5)
-    axR.set_ylim(0, 160)
-    axR.set_xlabel("cycle")
-    axR.set_ylabel("remaining useful life [cycles]")
-    axR.set_title("(c) Remaining-useful-life estimate", loc="left")
-    axR.legend(loc="upper right")
-    txt = axR.text(0.03, 0.05, "", transform=axR.transAxes, fontsize=8,
-                   bbox=dict(boxstyle="square,pad=0.3", fc="white", ec="0.3", lw=0.6))
-
-    ts = np.linspace(cyc_p[0], cycles[-1], frames).astype(int)
 
     def update(k):
         t = ts[k]
-        i = int(np.searchsorted(cycles, t))
-        i = min(i, len(cycles) - 1)
-        for key in ("cf", "cl"):
-            state[key].remove()
-        f = field(i)
-        state["cf"] = ax.contourf(Xg, Rg, f, levels=levels, cmap=cmap, norm=norm, extend="both", zorder=2.5)
-        state["cl"] = ax.contour(Xg, Rg, f, levels=levels[::2], colors="k", linewidths=0.3, zorder=2.6)
-        title.set_text(f"(a) Core-flow temperature rise, {subset} test engine {unit}, cycle {t}")
-        for st, ln in tr_lines.items():
-            ln.set_data(cycles[: i + 1], dT[st][: i + 1])
+        i = min(int(np.searchsorted(cycles, t)), len(eng) - 1)
+        vals = drift[:, i]
+        row = np.interp(xg, xs_st, vals)
+        img.set_data(np.vstack([row, row]))
+        rgba = HEAT(norm(np.full(xp.size, vals[-1])))
+        rgba[:, 3] = fade
+        plume.set_data(np.stack([rgba, rgba]))
+
+        cx[:] = cx + core_speed(cx)
+        cx[cx > 10.8] -= 10.8
+        bx[:] = bx + 0.16
+        bx[bx > 6.6] -= 6.6
+        core_lines.set_segments(trails(cx, cf, cs, core_lower, core_upper, 2.2 * core_speed(cx)))
+        byp_lines.set_segments(trails(bx, bf, bs, byp_lower, byp_upper, 0.35))
+
+        sub.set_text(f"NASA C-MAPSS {subset}  ·  test engine {unit}  ·  cycle {t}  ·  "
+                     "sensor-driven health map and live remaining-life estimate")
         j = int(np.searchsorted(cyc_p, t, side="right"))
         if j > 0:
             line.set_data(cyc_p[:j], mu[:j])
+            glow.set_data(cyc_p[:j], mu[:j])
             now.set_data([cyc_p[j - 1]], [mu[j - 1]])
-            state["band"].remove()
-            state["band"] = axR.fill_between(cyc_p[:j], lo[:j], hi[:j], color=C_PT, alpha=0.18, lw=0)
+            now_halo.set_data([cyc_p[j - 1]], [mu[j - 1]])
+            band[0].remove()
+            band[0] = ar.fill_between(cyc_p[:j], lo[:j], hi[:j], color=CYAN, alpha=0.22, lw=0)
             true_now = float(eng.rul[eng.cycle == cyc_p[j - 1]].iloc[0])
-            txt.set_text(f"predicted {mu[j - 1]:.0f} [{lo[j - 1]:.0f}, {hi[j - 1]:.0f}]   true {true_now:.0f}")
-        return ()
+            big.set_text(f"RUL ≈ {mu[j - 1]:.0f} cycles")
+            small.set_text(f"95% interval {lo[j - 1]:.0f}–{hi[j - 1]:.0f}   ·   true {true_now:.0f}")
+            state = "HEALTHY" if lo[j - 1] > 60 else "MONITOR" if lo[j - 1] > 25 else "PLAN MAINTENANCE"
+            badge.set_text(f"● {state}")
+            badge.get_bbox_patch().set_facecolor(STATUS[state])
 
     anim = FuncAnimation(fig, update, frames=frames, blit=False)
     path = out / "engine_health.gif"
@@ -228,34 +299,44 @@ def fleet_health(cfg, out: Path, subset: str, frames: int, fps: int, dpi: int) -
     pred = RULPredictor(ROOT / "outputs" / "runs", subset, "lstm", "pytorch", config=ROOT / "configs" / "default.yaml")
     units = test.groupby("unit")["cycle"].max().sort_values().index.to_numpy()
     max_c = int(test.cycle.max())
-    Hm = np.full((len(units), max_c + 1), np.nan)
-    for row, u in enumerate(units):
+    H = np.full((len(units), max_c + 1), np.nan)
+    R = np.full((len(units), max_c + 1), np.nan)
+    for r, u in enumerate(units):
         p = pred.predict(test[test.unit == u], mc_samples=1)
-        Hm[row, p["cycle"]] = np.clip(p["mean"] / cfg["data"]["max_rul"], 0, 1)
+        H[r, p["cycle"]] = np.clip(p["mean"] / cfg["data"]["max_rul"], 0, 1)
+        R[r, p["cycle"]] = p["mean"]
 
-    levels = np.linspace(0, 1, 11)
-    cmap = plt.get_cmap("RdYlGn")
-    norm = BoundaryNorm(levels, cmap.N)
-    fig, ax = plt.subplots(figsize=(8.4, 3.6))
-    fig.subplots_adjust(left=0.08, right=0.9, bottom=0.15, top=0.88)
-    show = np.full_like(Hm, np.nan)
-    im = ax.pcolormesh(np.arange(max_c + 2), np.arange(len(units) + 1), show, cmap=cmap, norm=norm)
-    cax = fig.add_axes([0.915, 0.15, 0.015, 0.73])
-    cb = fig.colorbar(im, cax=cax, ticks=levels[::2])
-    cb.set_label("health index $\\hat{h}$ = RUL / 125 [–]")
-    cb.ax.tick_params(direction="in")
-    ax.set_xlim(0, max_c + 1)
-    ax.set_ylim(0, len(units))
-    ax.set_xlabel("cycle")
-    ax.set_ylabel("test engine (sorted by observed length)")
-    title = ax.set_title("", loc="left")
+    cmap = LinearSegmentedColormap.from_list("health", ["#f85149", "#f0883e", "#e3b341", "#56d364", "#2ea043"])
+    cmap.set_bad(PANEL)
+    fig = plt.figure(figsize=(11.5, 4.4))
+    ax = fig.add_axes([0.07, 0.14, 0.78, 0.66])
+    cax = fig.add_axes([0.87, 0.14, 0.015, 0.66])
+    show = np.full_like(H, np.nan)
+    im = ax.imshow(np.ma.masked_invalid(show), aspect="auto", cmap=cmap, vmin=0, vmax=1, origin="lower",
+                   interpolation="nearest", extent=[0, max_c, 0, len(units)])
+    cb = fig.colorbar(im, cax=cax)
+    cb.outline.set_edgecolor(GRID)
+    cb.ax.tick_params(labelsize=8, color=MUTED)
+    cb.set_label("predicted health  (RUL / 125)", color=MUTED)
+    for sp in ax.spines.values():
+        sp.set_color(GRID)
+    ax.set_xlabel("operating cycle")
+    ax.set_ylabel("test engines (sorted by length)")
+    fig.text(0.07, 0.92, f"Fleet health monitoring: all {len(units)} {subset} test engines", fontsize=14,
+             fontweight="bold")
+    sub = fig.text(0.07, 0.86, "", fontsize=9.5, color=MUTED)
     ts = np.linspace(30, max_c, frames).astype(int)
 
     def update(k):
         t = ts[k]
-        show[:, : t + 1] = Hm[:, : t + 1]
-        im.set_array(show.ravel())
-        title.set_text(f"{subset} fleet: predicted health index of all {len(units)} test engines, cycle {t}")
+        show[:, : t + 1] = H[:, : t + 1]
+        im.set_data(np.ma.masked_invalid(show))
+        last = R[:, t]
+        running = np.isfinite(last)
+        crit = int(np.sum(last[running] < 25))
+        n_run = int(running.sum())
+        sub.set_text(f"cycle {t}   ·   {n_run} engine{'s' if n_run != 1 else ''} still running   ·   "
+                     f"{crit} predicted to fail within 25 cycles")
         return (im,)
 
     anim = FuncAnimation(fig, update, frames=frames, blit=False)
@@ -269,17 +350,17 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--subset", default="FD001")
     p.add_argument("--unit", type=int, default=49, help="test engine for engine_health.gif")
-    p.add_argument("--frames", type=int, default=50)
-    p.add_argument("--fps", type=int, default=8)
+    p.add_argument("--frames", type=int, default=60)
+    p.add_argument("--fps", type=int, default=10)
     p.add_argument("--dpi", type=int, default=85)
-    p.add_argument("--only", choices=["engine", "fleet"], default=None)
+    p.add_argument("--only", choices=["engine", "fleet"])
     a = p.parse_args()
     cfg = load_config(ROOT / "configs" / "default.yaml")
     out = ROOT / "reports" / "figures"
     out.mkdir(parents=True, exist_ok=True)
-    if a.only in (None, "engine"):
+    if a.only != "fleet":
         engine_health(cfg, out, a.subset, a.unit, a.frames, a.fps, a.dpi)
-    if a.only in (None, "fleet"):
+    if a.only != "engine":
         fleet_health(cfg, out, a.subset, a.frames, a.fps, a.dpi)
 
 

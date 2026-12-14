@@ -4,14 +4,27 @@
 ![Python](https://img.shields.io/badge/python-3.12-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 
-Remaining-useful-life (RUL) prediction for turbofan engines from multivariate sensor data
-(NASA C-MAPSS), with matched implementations in **PyTorch** and **TensorFlow/Keras**.
+Predictive maintenance for aircraft engines: deep-learning models read an engine's sensor history and
+estimate how many flights it has left before failure, together with a calibrated uncertainty band.
+Every model is implemented twice, in **PyTorch** and **TensorFlow/Keras**, and trained on the NASA C-MAPSS
+turbofan run-to-failure dataset.
 
 ![Engine health animation](reports/figures/engine_health.gif)
 
-*Left: turbofan gas path coloured by the measured drift of the station temperatures (T24, T30, T50) from
-the engine's healthy baseline, interpolated between stations. Right: live RUL prediction with its 95%
-uncertainty band against the true remaining life.*
+*Left: the engine's core gas path coloured by how far the measured temperatures at stations T24, T30 and
+T50 have drifted from their healthy level (values between stations are interpolated). Right: the live
+remaining-useful-life (RUL) estimate with its 95% band against the true value, plus a maintenance status.*
+
+## About this project
+
+Unexpected engine failures are costly and unsafe, while replacing parts too early wastes useful life.
+This project builds the full prognostics pipeline that sits between those two extremes:
+
+- **Data pipeline:** cleaning, normalising per flight regime, and windowing the raw sensor streams of hundreds of engines.
+- **Models:** 1D-CNN, LSTM and Transformer RUL predictors, built identically in both frameworks.
+- **Uncertainty:** each prediction comes with a calibrated confidence interval, so a maintenance planner knows how far to trust it.
+- **Deployment:** models exported to ONNX and TFLite for fast CPU or edge inference, plus a small interactive demo app.
+- **Engineering:** one shared config, tests and CI, and fully scripted reproduction from the raw data.
 
 ## Problem
 
