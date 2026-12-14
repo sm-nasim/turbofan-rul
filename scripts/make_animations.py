@@ -24,7 +24,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from matplotlib.animation import FuncAnimation, PillowWriter  # noqa: E402
 from matplotlib.collections import LineCollection  # noqa: E402
-from matplotlib.colors import LinearSegmentedColormap, Normalize  # noqa: E402
+from matplotlib.colors import Normalize  # noqa: E402
 from matplotlib.patches import PathPatch, Polygon  # noqa: E402
 from matplotlib.path import Path as MPath  # noqa: E402
 
@@ -36,17 +36,17 @@ from rul.inference import RULPredictor  # noqa: E402
 from rul.runner import load_config  # noqa: E402
 
 # ---- theme -------------------------------------------------------------------------------------------
-BG, PANEL = "#0b1020", "#111831"
-TEXT, MUTED, GRID = "#e6e9ef", "#8b93a7", "#1d2644"
-METAL, METAL_EDGE, HUB_FILL = "#2c3550", "#7d88a6", "#1a2138"
-COLD = "#5fb3ff"
-CYAN = "#4cc9f0"
-STATUS = {"HEALTHY": "#3fb950", "MONITOR": "#d29922", "PLAN MAINTENANCE": "#f85149"}
-HEAT = LinearSegmentedColormap.from_list(
-    "heat", ["#1b2a6b", "#3b2f8f", "#7a2f8e", "#c2366b", "#f17c3a", "#fde24f"])
+BG, PANEL = "#ffffff", "#ffffff"
+TEXT, MUTED, GRID = "#1f2328", "#57606a", "#d0d7de"
+METAL, METAL_EDGE, HUB_FILL = "#c8ced6", "#3d444d", "#e6e9ed"
+BYPASS_FILL = "#e8f1fb"
+COLD = "#1f6feb"
+CYAN = "#0969da"
+STATUS = {"HEALTHY": "#1a7f37", "MONITOR": "#9a6700", "PLAN MAINTENANCE": "#cf222e"}
+HEAT = plt.get_cmap("turbo")
 
 plt.rcParams.update({
-    "font.family": "DejaVu Sans", "font.size": 9, "text.color": TEXT, "axes.labelcolor": TEXT,
+    "font.family": ["Helvetica Neue", "Arial"], "font.size": 9.5, "text.color": TEXT, "axes.labelcolor": TEXT,
     "xtick.color": MUTED, "ytick.color": MUTED, "axes.edgecolor": GRID, "figure.facecolor": BG,
     "savefig.facecolor": BG, "axes.facecolor": BG,
 })
@@ -98,7 +98,7 @@ def draw_engine(ax) -> MPath:
     core = band_path(xa, hub(xa), tip(xa))
     xab = np.r_[xi, xb[1:]]
     bypass = band_path(xab, np.r_[tip(xi), tip(xb[1:]) + COWL], nac_in(xab))
-    ax.add_patch(PathPatch(bypass, facecolor="#10213f", edgecolor="none", zorder=1))
+    ax.add_patch(PathPatch(bypass, facecolor=BYPASS_FILL, edgecolor="none", zorder=1))
     for s in (1, -1):
         # nacelle and core casing
         ax.add_patch(Polygon(np.r_[np.c_[xn, s * nac_in(xn)], np.c_[xn[::-1], s * nac_out(xn[::-1])]],
@@ -113,15 +113,15 @@ def draw_engine(ax) -> MPath:
         # fan blade
         r0, r1 = 0.55, nac_in(1.25) - 0.03
         ax.add_patch(Polygon([[1.15, s * r0], [1.38, s * r0], [1.32, s * r1], [1.2, s * r1]],
-                             closed=True, facecolor="#aab4cc", edgecolor="none", alpha=0.85, zorder=4))
+                             closed=True, facecolor="#8c959f", edgecolor="none", alpha=0.9, zorder=4))
         # compressor / turbine blade rows
         for xr in ROWS:
             ax.plot([xr, xr], [s * hub(xr), s * tip(xr)], color="white", lw=0.7, alpha=0.28, zorder=3)
     # combustor / HPT, not instrumented
     xcb = np.linspace(5.3, 7.3, 50)
     ax.add_patch(PathPatch(band_path(xcb, hub(xcb), tip(xcb)), facecolor="none", edgecolor="white",
-                           hatch="////", lw=0, alpha=0.22, zorder=3))
-    ax.text(6.3, 0, "combustor / HPT\nnot instrumented", ha="center", va="center", fontsize=7, color=MUTED,
+                           hatch="////", lw=0, alpha=0.45, zorder=3))
+    ax.text(6.3, 0, "combustor / HPT\nnot instrumented", ha="center", va="center", fontsize=7.5, color=MUTED,
             zorder=5)
     return core
 
@@ -197,7 +197,7 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
     for name, px, _ in STATIONS:
         top = nac_out(px) if px < NAC_END else tip(px) + COWL
         ax.plot([px, px], [top + 0.08, top + 0.28], color=TEXT, lw=0.8, zorder=6)
-        ax.text(px, top + 0.33, name, ha="center", va="bottom", fontsize=8.5, color=TEXT, fontweight="bold")
+        ax.text(px, top + 0.33, name, ha="center", va="bottom", fontsize=9, color=TEXT)
     ax.annotate("", xy=(0.95, 0), xytext=(-0.35, 0), arrowprops=dict(arrowstyle="-|>", color=COLD, lw=1.2),
                 zorder=6)
     ax.set_xlim(-0.4, 11.2)
@@ -210,8 +210,8 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
     nc, nb = 140, 70
     cx, cf, cs = rng.uniform(0, 10.8, nc), rng.uniform(0.1, 0.9, nc), rng.choice([-1, 1], nc)
     bx, bf, bs = rng.uniform(0, 6.6, nb), rng.uniform(0.15, 0.85, nb), rng.choice([-1, 1], nb)
-    core_lines = LineCollection([], colors="white", linewidths=1.1, alpha=0.7, zorder=3, capstyle="round")
-    byp_lines = LineCollection([], colors=COLD, linewidths=1.1, alpha=0.75, zorder=3, capstyle="round")
+    core_lines = LineCollection([], colors="white", linewidths=1.0, alpha=0.8, zorder=3, capstyle="round")
+    byp_lines = LineCollection([], colors=COLD, linewidths=1.0, alpha=0.6, zorder=3, capstyle="round")
     ax.add_collection(core_lines)
     ax.add_collection(byp_lines)
 
@@ -223,20 +223,18 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
     cb.set_label("core temperature drift from healthy baseline  [σ of early-life readings]", fontsize=8,
                  color=MUTED)
 
-    fig.text(0.015, 0.935, "Turbofan engine prognostics", fontsize=15, fontweight="bold", color=TEXT)
+    fig.text(0.015, 0.935, "Turbofan engine prognostics", fontsize=15, fontweight="medium", color=TEXT)
     sub = fig.text(0.015, 0.88, "", fontsize=9.5, color=MUTED)
 
     # RUL panel
     ar.set_facecolor(PANEL)
     for sp in ar.spines.values():
         sp.set_color(GRID)
-    ar.grid(color=GRID, lw=0.8)
-    ar.plot(eng.cycle, eng.rul, color=TEXT, lw=1.2, ls=(0, (4, 3)), alpha=0.7, label="true RUL")
-    band = [ar.fill_between([], [], [], color=CYAN, alpha=0.22, lw=0)]
-    (glow,) = ar.plot([], [], color=CYAN, lw=6, alpha=0.15, solid_capstyle="round")
-    (line,) = ar.plot([], [], color=CYAN, lw=2, label="LSTM prediction (95% band)")
-    (now_halo,) = ar.plot([], [], "o", color=CYAN, ms=14, alpha=0.25)
-    (now,) = ar.plot([], [], "o", color=CYAN, ms=6, markeredgecolor="white", markeredgewidth=1)
+    ar.grid(color="#eaeef2", lw=0.7)
+    ar.plot(eng.cycle, eng.rul, color=TEXT, lw=1.1, ls=(0, (4, 3)), label="true RUL")
+    band = [ar.fill_between([], [], [], color=CYAN, alpha=0.15, lw=0)]
+    (line,) = ar.plot([], [], color=CYAN, lw=1.6, label="LSTM prediction (95% band)")
+    (now,) = ar.plot([], [], "o", color=CYAN, ms=5, markeredgecolor="white", markeredgewidth=0.8)
     ar.set_xlim(eng.cycle.iloc[0], eng.cycle.iloc[-1] + 5)
     ar.set_ylim(0, 165)
     ar.set_xlabel("operating cycle")
@@ -244,10 +242,10 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
     leg = ar.legend(frameon=False, loc="lower left", fontsize=8)
     for t in leg.get_texts():
         t.set_color(MUTED)
-    big = fig.text(0.665, 0.83, "", fontsize=19, fontweight="bold", color=CYAN)
+    big = fig.text(0.665, 0.83, "", fontsize=16, color=TEXT)
     small = fig.text(0.665, 0.77, "", fontsize=8.5, color=MUTED)
-    badge = fig.text(0.98, 0.845, "", fontsize=8.5, fontweight="bold", color=BG, ha="right",
-                     bbox=dict(boxstyle="round,pad=0.35", fc=STATUS["HEALTHY"], ec="none"))
+    badge = fig.text(0.98, 0.845, "", fontsize=8.5, fontweight="medium", color="white", ha="right",
+                     bbox=dict(boxstyle="square,pad=0.4", fc=STATUS["HEALTHY"], ec="none"))
 
     ts = np.linspace(cyc_p[0], eng.cycle.iloc[-1], frames).astype(int)
     cycles = eng.cycle.to_numpy()
@@ -274,16 +272,14 @@ def engine_health(cfg, out: Path, subset: str, unit: int, frames: int, fps: int,
         j = int(np.searchsorted(cyc_p, t, side="right"))
         if j > 0:
             line.set_data(cyc_p[:j], mu[:j])
-            glow.set_data(cyc_p[:j], mu[:j])
             now.set_data([cyc_p[j - 1]], [mu[j - 1]])
-            now_halo.set_data([cyc_p[j - 1]], [mu[j - 1]])
             band[0].remove()
-            band[0] = ar.fill_between(cyc_p[:j], lo[:j], hi[:j], color=CYAN, alpha=0.22, lw=0)
+            band[0] = ar.fill_between(cyc_p[:j], lo[:j], hi[:j], color=CYAN, alpha=0.15, lw=0)
             true_now = float(eng.rul[eng.cycle == cyc_p[j - 1]].iloc[0])
-            big.set_text(f"RUL ≈ {mu[j - 1]:.0f} cycles")
+            big.set_text(f"Predicted RUL: {mu[j - 1]:.0f} cycles")
             small.set_text(f"95% interval {lo[j - 1]:.0f}–{hi[j - 1]:.0f}   ·   true {true_now:.0f}")
             state = "HEALTHY" if lo[j - 1] > 60 else "MONITOR" if lo[j - 1] > 25 else "PLAN MAINTENANCE"
-            badge.set_text(f"● {state}")
+            badge.set_text(state)
             badge.get_bbox_patch().set_facecolor(STATUS[state])
 
     anim = FuncAnimation(fig, update, frames=frames, blit=False)
@@ -306,8 +302,8 @@ def fleet_health(cfg, out: Path, subset: str, frames: int, fps: int, dpi: int) -
         H[r, p["cycle"]] = np.clip(p["mean"] / cfg["data"]["max_rul"], 0, 1)
         R[r, p["cycle"]] = p["mean"]
 
-    cmap = LinearSegmentedColormap.from_list("health", ["#f85149", "#f0883e", "#e3b341", "#56d364", "#2ea043"])
-    cmap.set_bad(PANEL)
+    cmap = plt.get_cmap("RdYlGn").copy()
+    cmap.set_bad("#f3f5f7")
     fig = plt.figure(figsize=(11.5, 4.4))
     ax = fig.add_axes([0.07, 0.14, 0.78, 0.66])
     cax = fig.add_axes([0.87, 0.14, 0.015, 0.66])
@@ -323,7 +319,7 @@ def fleet_health(cfg, out: Path, subset: str, frames: int, fps: int, dpi: int) -
     ax.set_xlabel("operating cycle")
     ax.set_ylabel("test engines (sorted by length)")
     fig.text(0.07, 0.92, f"Fleet health monitoring: all {len(units)} {subset} test engines", fontsize=14,
-             fontweight="bold")
+             fontweight="medium")
     sub = fig.text(0.07, 0.86, "", fontsize=9.5, color=MUTED)
     ts = np.linspace(30, max_c, frames).astype(int)
 
