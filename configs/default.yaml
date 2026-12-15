@@ -35,3 +35,37 @@ models:
 uncertainty:
   mc_samples: 50      # stochastic forward passes for MC-dropout
   ensemble_size: 5    # independently seeded models for deep ensembles
+
+# Phase 1: conformal prediction and maintenance decisions
+conformal:
+  alpha: 0.1            # target miscoverage -> 90% intervals
+  cal_fraction: 0.2     # share of training engines reserved for calibration
+  quantiles: [0.05, 0.5, 0.95]
+  mc_samples: 30        # MC-dropout passes used as the scale (sigma) for normalized scores
+  recal_engines: [3, 5, 10, 20]   # labelled engines from the new fleet used to re-calibrate
+  recal_repeats: 20
+maintenance:
+  folds: 5
+  lead: 10              # cycles from ordering to performing a replacement
+  c_plan: 1.0
+  c_cycle: 0.005        # value of one cycle of life (1/200 of a replacement)
+  c_fail: [5, 10, 20, 50]
+
+# Phase 2: physics-consistent training (RUL decreases one cycle per cycle; health never increases)
+physics:
+  lam_deriv: 1.0
+  lam_mono: 1.0
+
+# Phase 3: conditional diffusion forecaster
+diffusion:
+  horizon: 20           # cycles generated per denoising pass
+  T: 100                # diffusion steps (training)
+  sample_steps: 20      # DDIM steps (sampling)
+  hidden: 64
+  emb_dim: 32
+  dilations: [1, 2, 4, 8, 1, 2, 4, 8]
+  lr: 0.001
+  batch_size: 256
+  epochs: 40
+  n_samples: 50         # simulated futures per engine
+  max_cycles: 200       # simulation horizon

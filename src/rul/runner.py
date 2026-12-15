@@ -60,3 +60,17 @@ def train_one(data, framework: str, model_name: str, cfg: dict, seed: int, out_r
     }
     (out / "metrics.json").write_text(json.dumps(row, indent=2))
     return row
+
+
+def fit_or_load(data, framework: str, model_name: str, cfg: dict, seed: int, path: str | Path,
+                quantiles=None, verbose: bool = False):
+    """Load ``path`` if it exists, else train (point model, or quantile model when ``quantiles``) and save."""
+    be = get_backend(framework)
+    path = Path(str(path) + be.EXT)
+    n_out = len(quantiles) if quantiles else 1
+    if path.exists():
+        return be.load(path, model_name, data.n_features, data.X_train.shape[1], cfg, n_outputs=n_out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    model, _, _ = be.fit(model_name, data, cfg, seed, verbose=verbose, quantiles=quantiles)
+    be.save(model, path)
+    return model

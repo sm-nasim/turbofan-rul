@@ -65,3 +65,16 @@ def test_tf_unrolled_lstm_is_numerically_identical(cfg):
     u.set_weights(m.get_weights())
     x = np.random.default_rng(1).normal(size=(4, WINDOW, N_FEAT)).astype(np.float32)
     np.testing.assert_allclose(u(x).numpy(), m(x).numpy(), atol=1e-4)
+
+
+@pytest.mark.parametrize("framework", ["pytorch", "tensorflow"])
+def test_quantile_model_trains_and_reloads(cfg, tiny_data, framework, tmp_path):
+    be = get_backend(framework)
+    qs = [0.05, 0.5, 0.95]
+    model, _, _ = be.fit("lstm", tiny_data, cfg, seed=0, verbose=False, quantiles=qs)
+    pred = be.predict(model, tiny_data.X_val)
+    assert pred.shape == (32, 3)
+    path = tmp_path / f"q{be.EXT}"
+    be.save(model, path)
+    again = be.load(path, "lstm", N_FEAT, WINDOW, cfg, n_outputs=3)
+    np.testing.assert_allclose(be.predict(again, tiny_data.X_val), pred, rtol=1e-5, atol=1e-4)

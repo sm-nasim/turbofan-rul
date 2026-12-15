@@ -207,6 +207,32 @@ def last_windows(df: pd.DataFrame, features: list[str], window: int) -> tuple[np
 # One-call convenience
 # --------------------------------------------------------------------------- #
 @dataclass
+class EngineWindows:
+    """All windows of a set of engines, with ids, cycle of the window's last row and labels."""
+
+    X: np.ndarray
+    y: np.ndarray  # RUL capped at max_rul (training scale)
+    y_raw: np.ndarray  # true RUL, uncapped
+    unit: np.ndarray
+    cycle: np.ndarray
+
+    def __len__(self) -> int:
+        return len(self.X)
+
+    def subset(self, units) -> EngineWindows:
+        k = np.isin(self.unit, units)
+        return EngineWindows(self.X[k], self.y[k], self.y_raw[k], self.unit[k], self.cycle[k])
+
+
+def engine_windows(pre: Preprocessor, df_with_rul: pd.DataFrame, window: int, max_rul: float) -> EngineWindows:
+    """Normalise with ``pre`` and cut every window. ``df_with_rul`` must hold an *uncapped* ``rul`` column."""
+    df = pre.transform(df_with_rul).sort_values(["unit", "cycle"])
+    X, y_raw, unit = make_windows(df, pre.sensors, window, label="rul")
+    cycle = np.concatenate([g["cycle"].to_numpy()[-(unit == u).sum():] for u, g in df.groupby("unit", sort=True)])
+    return EngineWindows(X, np.minimum(y_raw, max_rul).astype(np.float32), y_raw, unit, cycle)
+
+
+@dataclass
 class Prepared:
     subset: str
     X_train: np.ndarray
@@ -219,32 +245,72 @@ class Prepared:
     test_units: np.ndarray
     preprocessor: Preprocessor
     test_df: pd.DataFrame  # normalised test frame with per-row RUL (for trajectory plots)
+    cal: EngineWindows | None = None  # conformal calibration engines (never trained on)
+    heldout: EngineWindows | None = None  # run-to-failure engines held out for simulation (K-fold)
+    u_train: np.ndarray | None = None  # engine id of every training window (windows are in cycle order)
+    u_val: np.ndarray | None = None
+
+    def pairs(self, split: str = "train") -> np.ndarray:
+        """Indices i such that windows i and i+1 are consecutive cycles of the same engine."""
+        u = self.u_train if split == "train" else self.u_val
+        return np.flatnonzero(u[:-1] == u[1:])
 
     @property
     def n_features(self) -> int:
         return self.X_train.shape[-1]
 
 
-def prepare(subset: str, cfg: dict, seed: int | None = None) -> Prepared:
+def kfold_units(units, k: int, seed: int) -> list[np.ndarray]:
+    """Split engine ids into k disjoint folds (deterministic)."""
+    rng = np.random.default_rng(seed)
+    units = np.array(sorted(units))
+    rng.shuffle(units)
+    return [np.sort(f) for f in np.array_split(units, k)]
+
+
+def prepare(subset: str, cfg: dict, seed: int | None = None, cal_fraction: float = 0.0,
+            heldout_units=None) -> Prepared:
+    """Build every array for one subset.
+
+    Default: train / validation split of the training engines (80/20 by engine).
+    ``cal_fraction > 0`` additionally sets aside that share of engines for conformal calibration.
+    ``heldout_units`` removes those engines from training entirely and returns all their windows
+    (with true, uncapped RUL) in ``Prepared.heldout`` for out-of-fold simulation.
+    """
     d = cfg["data"]
     seed = cfg["train"]["seed"] if seed is None else seed
+    split_seed = cfg["train"]["seed"]
     sensors = list(d["sensors"])
     window, max_rul = int(d["window"]), float(d["max_rul"])
 
     train_raw, test_raw, rul_end = load_subset(d["dir"], subset)
-    train = add_train_rul(train_raw, max_rul)
-
+    train_full = add_train_rul(train_raw, None)  # uncapped; capped labels are derived below
+    units = train_full["unit"].unique()
+    if heldout_units is not None:
+        units = np.setdiff1d(units, heldout_units)
+    cal_units = np.array([], dtype=int)
+    if cal_fraction > 0:
+        units, cal_units = split_units(units, cal_fraction, split_seed + 1)
     # Validation split is by engine and fixed (it does not change with the model seed).
-    tr_units, va_units = split_units(train["unit"].unique(), d["val_fraction"], cfg["train"]["seed"])
-    tr_df, va_df = train[train.unit.isin(tr_units)], train[train.unit.isin(va_units)]
+    tr_units, va_units = split_units(units, d["val_fraction"], split_seed)
 
+    def part(u):
+        g = train_full[train_full.unit.isin(u)].copy()
+        g["rul"] = g["rul"].clip(upper=max_rul)
+        return g
+
+    tr_df, va_df = part(tr_units), part(va_units)
     pre = Preprocessor(sensors=sensors, n_conditions=N_CONDITIONS[subset]).fit(tr_df, seed=seed)
-    tr_df, va_df = pre.transform(tr_df), pre.transform(va_df)
     test = pre.transform(add_test_rul(test_raw, rul_end, max_rul))
 
-    X_tr, y_tr, _ = make_windows(tr_df, sensors, window)
-    X_va, y_va, _ = make_windows(va_df, sensors, window)
-    X_te, units = last_windows(test, sensors, window)
+    X_tr, y_tr, u_tr = make_windows(pre.transform(tr_df), sensors, window)
+    X_va, y_va, u_va = make_windows(pre.transform(va_df), sensors, window)
+    X_te, test_units = last_windows(test, sensors, window)
+
+    cal = engine_windows(pre, train_full[train_full.unit.isin(cal_units)], window, max_rul) if len(cal_units) else None
+    held = None
+    if heldout_units is not None:
+        held = engine_windows(pre, train_full[train_full.unit.isin(heldout_units)], window, max_rul)
 
     return Prepared(
         subset=subset,
@@ -255,7 +321,33 @@ def prepare(subset: str, cfg: dict, seed: int | None = None) -> Prepared:
         X_test=X_te,
         y_test=np.minimum(rul_end, max_rul).astype(np.float32),
         y_test_raw=rul_end.astype(np.float32),
-        test_units=units,
+        test_units=test_units,
         preprocessor=pre,
         test_df=test,
+        cal=cal,
+        heldout=held,
+        u_train=u_tr,
+        u_val=u_va,
     )
+
+
+def shifted_test(pre: Preprocessor, subset: str, cfg: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Official test set of another subset, normalised with the *source* preprocessor (deployment under shift).
+
+    Returns X (last window per engine), y capped, y raw.
+    """
+    d = cfg["data"]
+    _, test_raw, rul_end = load_subset(d["dir"], subset)
+    test = pre.transform(add_test_rul(test_raw, rul_end, None))
+    X, _ = last_windows(test, pre.sensors, int(d["window"]))
+    return X, np.minimum(rul_end, d["max_rul"]).astype(np.float32), rul_end.astype(np.float32)
+
+
+def target_engines(pre: Preprocessor, subset: str, cfg: dict) -> EngineWindows:
+    """All windows of another subset's *training* (run-to-failure) engines, normalised with the source preprocessor.
+
+    Used to re-calibrate with a few labelled engines from the new fleet.
+    """
+    d = cfg["data"]
+    train_raw, _, _ = load_subset(d["dir"], subset)
+    return engine_windows(pre, add_train_rul(train_raw, None), int(d["window"]), float(d["max_rul"]))

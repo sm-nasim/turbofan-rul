@@ -23,6 +23,9 @@ a 95% confidence band) against the true value, plus the resulting maintenance st
   learns how wear shows up in them, and predicts the remaining life of an engine it has never seen.
 - **Why it can be trusted:** every prediction comes with a confidence range that was checked to contain the
   true value about 95% of the time, so a planner knows when to act and when to wait.
+- **Turns predictions into decisions:** a maintenance simulator replaces each engine when the model's cautious
+  (lower-bound) estimate runs low. Compared with the best fixed schedule, this cuts maintenance cost by 23–46%
+  on three of the four datasets.
 - **Ready to use:** the trained models are exported to lightweight formats that run in a fraction of a
   millisecond on an ordinary CPU, and a small web demo lets anyone try them.
 
@@ -34,6 +37,9 @@ a 95% confidence band) against the true value, plus the resulting maintenance st
 | Confidence range covers the true value | **96–97%** of test engines (95% target) |
 | PyTorch vs TensorFlow versions | same accuracy (13.9 vs 13.7 average error over 5 runs) |
 | Speed of the deployed model | **0.05 ms** per engine on a CPU |
+| Maintenance cost vs the best fixed schedule (FD001–FD003) | **23–46% lower**, with no unplanned failures |
+| Guaranteed-coverage (conformal) intervals, 90% target | **89–97%** coverage, vs about 50% for standard dropout intervals |
+| Physics-consistent training | health trend up to **39% smoother**, same accuracy |
 
 ## Monitoring a whole fleet
 
@@ -48,7 +54,8 @@ which engines are healthy, need monitoring, or need maintenance soon.*
 | --- | --- |
 | Deep learning | LSTM, 1D-CNN and Transformer models in **PyTorch** and **TensorFlow/Keras** |
 | Data processing | time-series windowing, per-regime normalisation and clustering (pandas, scikit-learn) |
-| Reliability | uncertainty quantification (MC-dropout, deep ensembles), calibration |
+| Reliability | uncertainty quantification (MC-dropout, deep ensembles), calibration, conformal prediction |
+| Decision making | cost-aware maintenance simulation, physics-consistent loss, integrated-gradients attributions |
 | Deployment | ONNX Runtime, TensorFlow Lite, SavedModel, Gradio web demo |
 | Software engineering | tests (pytest), continuous integration (GitHub Actions), one shared config, reproducible scripts |
 
@@ -101,7 +108,8 @@ All numbers are for the best model, the **LSTM** (2 × LSTM(64), 56 k parameters
 ```text
 configs/default.yaml     shared hyper-parameters for both frameworks
 src/rul/                 data pipeline, metrics, models, training backends, inference
-scripts/                 download, train, benchmark, uncertainty, export, figures
+scripts/                 download, train, benchmark, uncertainty, export, figures, conformal, maintenance,
+                         health index, diffusion forecaster (experimental)
 app/app.py               Gradio demo (both frameworks side by side)
 tests/                   pytest suite on synthetic data (runs in CI)
 ```
@@ -115,6 +123,7 @@ python scripts/download_data.py                  # NASA C-MAPSS (~12 MB)
 python scripts/train.py --framework pytorch --model lstm --subset FD001   # one model
 python scripts/run_benchmark.py                  # 4 subsets x 3 models x 2 frameworks
 python scripts/uncertainty.py && python scripts/export_models.py
+python scripts/conformal.py && python scripts/maintenance.py && python scripts/health_index.py
 python scripts/make_figures.py && python scripts/make_animations.py
 pytest -q
 python app/app.py                                # demo at http://127.0.0.1:7860

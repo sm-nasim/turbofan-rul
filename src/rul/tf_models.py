@@ -36,8 +36,11 @@ def _encoder_block(x, d_model: int, heads: int, ff_dim: int, dropout: float, nam
     return layers.Add()([x, layers.Dropout(dropout)(h)])
 
 
-def build_model(name: str, n_features: int, window: int, cfg: dict, unroll: bool = False) -> keras.Model:
-    """``unroll=True`` writes the LSTM loop out step by step (same weights); used for TFLite export."""
+def build_model(name: str, n_features: int, window: int, cfg: dict, unroll: bool = False,
+                n_outputs: int = 1) -> keras.Model:
+    """``unroll=True`` writes the LSTM loop out step by step (same weights); used for TFLite export.
+    ``n_outputs > 1`` gives one output per quantile (used for conformalized quantile regression).
+    """
     m, dropout = cfg["models"][name], cfg["train"]["dropout"]
     inp = keras.Input(shape=(window, n_features), name="sensors")
 
@@ -67,5 +70,7 @@ def build_model(name: str, n_features: int, window: int, cfg: dict, unroll: bool
     else:
         raise ValueError(f"unknown model {name!r}")
 
-    out = layers.Reshape(())(layers.Dense(1)(x))
+    out = layers.Dense(n_outputs)(x)
+    if n_outputs == 1:
+        out = layers.Reshape(())(out)
     return keras.Model(inp, out, name=f"{name}_rul")
